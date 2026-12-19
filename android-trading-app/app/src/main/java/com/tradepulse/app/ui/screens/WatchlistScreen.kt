@@ -25,7 +25,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,14 +47,14 @@ import com.tradepulse.app.ui.theme.Bear
 
 @Composable
 fun WatchlistScreen(vm: MainViewModel) {
-    val watchlist by vm.watchlist.collectAsStateWithLifecycle()
+    val watchlist by vm.pinned.collectAsStateWithLifecycle()
     val results by vm.searchResults.collectAsStateWithLifecycle()
     val searching by vm.searching.collectAsStateWithLifecycle()
     val snap by vm.snapshot.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     val signals = snap.results.associate { it.asset.symbol to it.signal }
 
-    ScreenScaffold(title = "Watchlist", subtitle = "${watchlist.size} assets scanned in the background") { padding ->
+    ScreenScaffold(title = "Pinned", subtitle = "Always analysed, on top of the market scan") { padding ->
         LazyColumn(
             modifier = Modifier.padding(padding).fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -75,7 +74,7 @@ fun WatchlistScreen(vm: MainViewModel) {
                             Icon(Icons.Filled.Clear, contentDescription = "Clear")
                         }
                     },
-                    placeholder = { Text("Search stocks, ETFs or crypto (e.g. Netflix, ADA)") },
+                    placeholder = { Text("Search any US stock, ETF or crypto") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 )
             }
@@ -86,9 +85,9 @@ fun WatchlistScreen(vm: MainViewModel) {
                 items(results, key = { "search-" + it.symbol }) { a ->
                     AssetRow(a, trailing = {
                         val added = watchlist.any { it.symbol == a.symbol }
-                        if (added) Text("Added", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else IconButton(onClick = { vm.addAsset(a); query = ""; vm.search("") }) {
-                            Icon(Icons.Filled.Add, contentDescription = "Add ${a.symbol}")
+                        if (added) Text("Pinned", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else IconButton(onClick = { vm.pin(a); query = ""; vm.search("") }) {
+                            Icon(Icons.Filled.Add, contentDescription = "Pin ${a.symbol}")
                         }
                     })
                 }
@@ -99,21 +98,25 @@ fun WatchlistScreen(vm: MainViewModel) {
                         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                     }
                     if (group.isEmpty()) item {
-                        Text("Nothing here yet — use search to add some.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("None pinned.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     items(group, key = { it.symbol }) { a ->
                         AssetRow(a, trailing = {
                             signals[a.symbol]?.let { SignalPill(it) }
-                            IconButton(onClick = { vm.removeAsset(a.symbol) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Remove ${a.symbol}", tint = Bear.copy(alpha = 0.8f))
+                            IconButton(onClick = { vm.unpin(a.symbol) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Unpin ${a.symbol}", tint = Bear.copy(alpha = 0.8f))
                             }
                         })
                     }
                 }
                 item {
-                    TextButton(onClick = vm::restoreDefaults, modifier = Modifier.padding(top = 8.dp)) {
-                        Text("Restore default watchlist")
-                    }
+                    Text(
+                        "You don't need to pin anything: every scan already checks all NYSE and Nasdaq stocks and analyses " +
+                            "the ones with unusual volume and movement. Pin symbols you always want to follow.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 }
             }
         }

@@ -16,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -73,7 +73,7 @@ private class Tab(val route: String, val label: String, val icon: ImageVector)
 private val tabs = listOf(
     Tab("home", "Signals", Icons.AutoMirrored.Filled.ShowChart),
     Tab("journal", "Track record", Icons.AutoMirrored.Filled.List),
-    Tab("watchlist", "Watchlist", Icons.Filled.Star),
+    Tab("watchlist", "Pinned", Icons.Filled.PushPin),
     Tab("settings", "Settings", Icons.Filled.Settings),
 )
 
@@ -90,6 +90,7 @@ private fun AppRoot(pendingSymbol: String?, onConsumed: () -> Unit, vm: MainView
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    LaunchedEffect(Unit) { vm.ensureServiceState() }
     LaunchedEffect(pendingSymbol) {
         if (pendingSymbol != null) {
             openDetail(pendingSymbol)
@@ -142,11 +143,12 @@ private fun AppRoot(pendingSymbol: String?, onConsumed: () -> Unit, vm: MainView
             title = { Text("Before you start") },
             text = {
                 Text(
-                    "TradePulse scans stocks and crypto with technical indicators and news sentiment and shows " +
-                        "buy/sell signals with a confidence score and a full explanation.\n\n" +
-                        "It is an analysis tool, not financial advice. No algorithm can guarantee profits: signals are " +
-                        "often wrong, data may be delayed, and day trading can cause substantial losses. Only trade with " +
-                        "money you can afford to lose and always use a stop loss."
+                    "TradePulse scans every NYSE and Nasdaq stock (and crypto), and predicts whether the most active ones will " +
+                        "rise or fall over the next 5 minutes, with a confidence score and a full explanation.\n\n" +
+                        "Be realistic: 5-minute price moves are mostly random. The confidence shown is the model's measured hit " +
+                        "rate, which is typically only a little above 50%. This is an analysis tool, not financial advice. " +
+                        "Fees, spreads and slippage can turn a small edge into a loss, and day trading can cause substantial " +
+                        "losses. Check the Track record before trading real money and always use a stop loss."
                 )
             },
             confirmButton = { TextButton(onClick = vm::acceptDisclaimer) { Text("I understand") } },

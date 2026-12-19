@@ -1,12 +1,11 @@
 package com.tradepulse.app.data
 
 import android.content.Context
-import com.tradepulse.app.model.AnalysisResult
 import com.tradepulse.app.model.Asset
-import com.tradepulse.app.model.AssetType
 import com.tradepulse.app.model.JournalEntry
 import com.tradepulse.app.model.Settings
 import com.tradepulse.app.model.Signal
+import com.tradepulse.app.model.SignalResult
 import com.tradepulse.app.model.Snapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,40 +21,23 @@ val AppJson = Json {
     allowSpecialFloatingPointValues = true
 }
 
-val DEFAULT_WATCHLIST = listOf(
-    Asset("AAPL", "Apple Inc.", AssetType.STOCK),
-    Asset("MSFT", "Microsoft Corporation", AssetType.STOCK),
-    Asset("NVDA", "NVIDIA Corporation", AssetType.STOCK),
-    Asset("TSLA", "Tesla, Inc.", AssetType.STOCK),
-    Asset("AMZN", "Amazon.com, Inc.", AssetType.STOCK),
-    Asset("META", "Meta Platforms, Inc.", AssetType.STOCK),
-    Asset("GOOGL", "Alphabet Inc.", AssetType.STOCK),
-    Asset("AMD", "Advanced Micro Devices", AssetType.STOCK),
-    Asset("SPY", "SPDR S&P 500 ETF", AssetType.STOCK),
-    Asset("QQQ", "Invesco QQQ (Nasdaq 100)", AssetType.STOCK),
-    Asset("BTC-USD", "Bitcoin USD", AssetType.CRYPTO),
-    Asset("ETH-USD", "Ethereum USD", AssetType.CRYPTO),
-    Asset("SOL-USD", "Solana USD", AssetType.CRYPTO),
-    Asset("XRP-USD", "XRP USD", AssetType.CRYPTO),
-    Asset("DOGE-USD", "Dogecoin USD", AssetType.CRYPTO),
-)
-
 class Prefs(context: Context) {
     private val sp = context.applicationContext.getSharedPreferences("tradepulse", Context.MODE_PRIVATE)
 
-    fun settings(): Settings = sp.getString("settings", null)
+    fun settings(): Settings = sp.getString("settings_v2", null)
         ?.let { runCatching { AppJson.decodeFromString<Settings>(it) }.getOrNull() } ?: Settings()
 
-    fun saveSettings(s: Settings) = sp.edit().putString("settings", AppJson.encodeToString(s)).apply()
+    fun saveSettings(s: Settings) = sp.edit().putString("settings_v2", AppJson.encodeToString(s)).apply()
 
-    fun watchlist(): List<Asset> = sp.getString("watchlist", null)
-        ?.let { runCatching { AppJson.decodeFromString<List<Asset>>(it) }.getOrNull() } ?: DEFAULT_WATCHLIST
+    /** Symbols that are always analysed, in addition to the stocks the market scan finds. */
+    fun pinned(): List<Asset> = sp.getString("pinned_v2", null)
+        ?.let { runCatching { AppJson.decodeFromString<List<Asset>>(it) }.getOrNull() } ?: emptyList()
 
-    fun saveWatchlist(list: List<Asset>) = sp.edit().putString("watchlist", AppJson.encodeToString(list)).apply()
+    fun savePinned(list: List<Asset>) = sp.edit().putString("pinned_v2", AppJson.encodeToString(list)).apply()
 
     var disclaimerAccepted: Boolean
-        get() = sp.getBoolean("disclaimer_v1", false)
-        set(v) = sp.edit().putBoolean("disclaimer_v1", v).apply()
+        get() = sp.getBoolean("disclaimer_v2", false)
+        set(v) = sp.edit().putBoolean("disclaimer_v2", v).apply()
 }
 
 private fun File.writeAtomically(text: String) {
@@ -75,7 +57,7 @@ object ResultStore {
     @Synchronized
     fun init(context: Context) {
         if (file != null) return
-        val f = File(context.applicationContext.filesDir, "snapshot.json")
+        val f = File(context.applicationContext.filesDir, "snapshot_v2.json")
         file = f
         if (f.exists()) runCatching { _snapshot.value = AppJson.decodeFromString<Snapshot>(f.readText()) }
     }
@@ -97,12 +79,12 @@ object JournalStore {
     private val _entries = MutableStateFlow<List<JournalEntry>>(emptyList())
     val entries: StateFlow<List<JournalEntry>> = _entries.asStateFlow()
     private var file: File? = null
-    private const val MAX = 300
+    private const val MAX = 2000
 
     @Synchronized
     fun init(context: Context) {
         if (file != null) return
-        val f = File(context.applicationContext.filesDir, "journal.json")
+        val f = File(context.applicationContext.filesDir, "journal_v2.json")
         file = f
         if (f.exists()) runCatching { _entries.value = AppJson.decodeFromString<List<JournalEntry>>(f.readText()) }
     }
@@ -115,31 +97,45 @@ object JournalStore {
 
     fun clear() = save(emptyList())
 
-    /** Opens an entry on each new Buy/Sell signal and closes it when the signal flips or goes neutral. */
+    /**
+     * Resolves paper trades whose 5 minutes are over (using the 1-minute bar that closes at that time)
+     * and opens new ones for fresh actionable signals.
+     */
     @Synchronized
-    fun update(results: List<AnalysisResult>, nowMs: Long) {
+    fun update(results: List<SignalResult>, minConfidence: Int, nowMs: Long) {
         val list = _entries.value.toMutableList()
+        for ((idx, e) in list.withIndex()) {
+            if (!e.isOpen || nowMs < e.resolveAt) continue
+            val bars = BarCache.get(e.symbol)
+            val bar = bars.firstOrNull { (it.time + 60) * 1000 >= e.resolveAt && it.time * 1000 < e.resolveAt + 120_000 }
+            val stale = nowMs > e.resolveAt + 30 * 60_000
+            if (bar != null && (bar.time + 60) * 1000 <= nowMs) {
+                list[idx] = e.copy(exitPrice = bar.close, exitTime = (bar.time + 60) * 1000)
+            } else if (stale) {
+                val price = results.firstOrNull { it.asset.symbol == e.symbol }?.price ?: e.entryPrice
+                list[idx] = e.copy(exitPrice = price, exitTime = nowMs)
+            }
+        }
         for (r in results) {
-            val openIdx = list.indexOfFirst { it.symbol == r.asset.symbol && it.isOpen }
-            if (openIdx >= 0 && list[openIdx].signal.direction != r.signal.direction) {
-                list[openIdx] = list[openIdx].copy(exitPrice = r.price, exitTime = nowMs)
-            }
-            val stillOpen = list.any { it.symbol == r.asset.symbol && it.isOpen }
-            if (r.signal != Signal.HOLD && !stillOpen) {
-                list.add(
-                    0,
-                    JournalEntry(
-                        id = UUID.randomUUID().toString(),
-                        symbol = r.asset.symbol,
-                        name = r.asset.name,
-                        type = r.asset.type,
-                        signal = r.signal,
-                        confidence = r.confidence,
-                        entryPrice = r.price,
-                        entryTime = nowMs,
-                    )
+            if (!r.actionable || r.signal == Signal.HOLD || r.confidence < minConfidence) continue
+            if (list.any { it.symbol == r.asset.symbol && it.isOpen }) continue
+            val entryTime = (r.barTime + 60) * 1000
+            if (list.any { it.symbol == r.asset.symbol && it.entryTime == entryTime }) continue
+            list.add(
+                0,
+                JournalEntry(
+                    id = UUID.randomUUID().toString(),
+                    symbol = r.asset.symbol,
+                    name = r.asset.name,
+                    type = r.asset.type,
+                    signal = r.signal,
+                    confidence = r.confidence,
+                    entryPrice = r.price,
+                    entryTime = entryTime,
+                    resolveAt = entryTime + 5 * 60_000,
+                    expectedMovePct = r.expectedMovePct,
                 )
-            }
+            )
         }
         save(list.take(MAX))
     }

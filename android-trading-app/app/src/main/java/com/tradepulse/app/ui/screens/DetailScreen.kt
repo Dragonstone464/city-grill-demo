@@ -1,6 +1,7 @@
 package com.tradepulse.app.ui.screens
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,10 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,11 +41,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tradepulse.app.analysis.formatPrice
-import com.tradepulse.app.model.AnalysisResult
-import com.tradepulse.app.model.BacktestStats
+import com.tradepulse.app.model.Contribution
+import com.tradepulse.app.model.InfoRow
+import com.tradepulse.app.model.ModelStats
 import com.tradepulse.app.model.NewsItem
 import com.tradepulse.app.model.Settings
-import com.tradepulse.app.model.StrategyResult
+import com.tradepulse.app.model.Signal
+import com.tradepulse.app.model.SignalResult
 import com.tradepulse.app.ui.MainViewModel
 import com.tradepulse.app.ui.components.ConfidenceRing
 import com.tradepulse.app.ui.components.DisclaimerText
@@ -63,15 +65,19 @@ import com.tradepulse.app.ui.components.sizePosition
 import com.tradepulse.app.ui.theme.Accent
 import com.tradepulse.app.ui.theme.Bear
 import com.tradepulse.app.ui.theme.Bull
-import com.tradepulse.app.ui.theme.scoreColor
+import com.tradepulse.app.ui.theme.Neutral
 import com.tradepulse.app.ui.theme.signalColor
 import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun DetailScreen(vm: MainViewModel, symbol: String, onBack: () -> Unit) {
     val snap by vm.snapshot.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val pinned by vm.pinned.collectAsStateWithLifecycle()
+    val now by vm.now.collectAsStateWithLifecycle()
     val r = snap.results.find { it.asset.symbol == symbol }
+    val isPinned = pinned.any { it.symbol == symbol }
 
     ScreenScaffold(
         title = r?.asset?.displaySymbol ?: symbol,
@@ -79,50 +85,43 @@ fun DetailScreen(vm: MainViewModel, symbol: String, onBack: () -> Unit) {
         navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
         },
+        actions = {
+            if (r != null) {
+                IconButton(onClick = { if (isPinned) vm.unpin(symbol) else vm.pin(r.asset) }) {
+                    Icon(
+                        if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = if (isPinned) "Unpin" else "Pin: always analyse",
+                    )
+                }
+            }
+        },
     ) { padding ->
         if (r == null) {
             Box(Modifier.padding(padding).fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("No analysis for $symbol yet. Pull down to refresh on the Signals screen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "$symbol is no longer in play, so it dropped out of the latest scan. Pin it from the Pinned tab to analyse it every scan.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             return@ScreenScaffold
         }
+        val model = snap.models.firstOrNull { it.type == r.asset.type }
         LazyColumn(
             modifier = Modifier.padding(padding).fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { HeroCard(r) }
+            item { HeroCard(r, now) }
             item { ChartCard(r) }
             item { WhyCard(r) }
             r.risk?.let { item { TradePlanCard(r, settings) } }
-            item {
-                Text("Strategy breakdown", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
-                Text(
-                    "Each strategy votes from strongly bearish (left) to strongly bullish (right). " +
-                        "Weights adapt to the market regime: ${r.regime.lowercase()}.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            items(r.strategies, key = { "${it.timeframe}-${it.id}" }) { StrategyRow(it) }
-            if (r.backtests.isNotEmpty()) item { BacktestCard(r.backtests) }
-            if (r.indicators.isNotEmpty()) item {
-                SectionCard(title = "Key indicators") {
-                    r.indicators.forEach { ind ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(ind.name, style = MaterialTheme.typography.bodyMedium)
-                                Text(ind.hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(ind.value, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
+            item { InfoCard("Why it's in play", r.inPlayReason, r.context) }
+            if (r.fundamentals.isNotEmpty()) item { InfoCard("Company fundamentals", null, r.fundamentals) }
             item { NewsCard(r.news) }
-            if (r.dataNotes.isNotEmpty()) item {
+            model?.let { item { ModelCard(it) } }
+            if (r.notes.isNotEmpty()) item {
                 SectionCard(title = "Notes") {
-                    r.dataNotes.forEach {
+                    r.notes.forEach {
                         Text("• $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -136,34 +135,39 @@ fun DetailScreen(vm: MainViewModel, symbol: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun HeroCard(r: AnalysisResult) {
+private fun HeroCard(r: SignalResult, now: Long) {
     val color = signalColor(r.signal)
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(formatPrice(r.price) + " " + r.currency, style = MaterialTheme.typography.headlineMedium)
-                Text(fmtChange(r.changePct) + " today", color = changeColor(r.changePct), fontWeight = FontWeight.SemiBold)
+                Text(formatPrice(r.price), style = MaterialTheme.typography.headlineMedium)
+                Text(fmtChange(r.changePct) + if (r.asset.type.name == "CRYPTO") " 24h" else " today", color = changeColor(r.changePct), fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
                 SignalPill(r.signal, large = true)
             }
             ConfidenceRing(r.confidence, color)
         }
         Spacer(Modifier.height(14.dp))
-        Row {
-            Text("Bearish", style = MaterialTheme.typography.labelSmall, color = Bear)
-            Spacer(Modifier.weight(1f))
-            Text("Score ${String.format(Locale.US, "%+.0f", r.score * 100)}", style = MaterialTheme.typography.labelSmall, color = scoreColor(r.score))
-            Spacer(Modifier.weight(1f))
-            Text("Bullish", style = MaterialTheme.typography.labelSmall, color = Bull)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                Text("Expected in 5 min", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(String.format(Locale.US, "%+.3f%%", r.expectedMovePct), fontWeight = FontWeight.Bold, color = if (r.signal == Signal.HOLD) Neutral else color)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Chance of rise", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(String.format(Locale.US, "%.1f%%", r.probabilityUp * 100), fontWeight = FontWeight.Bold)
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("Signal valid for", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val rem = r.validUntil - now
+                Text(if (!r.actionable) "—" else if (rem > 0) countdown(rem) else "expired", fontWeight = FontWeight.Bold)
+            }
         }
-        Spacer(Modifier.height(4.dp))
-        ScoreBar(r.score, height = 10.dp)
         Spacer(Modifier.height(14.dp))
         Text(r.summary, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            "Regime: ${r.regime} · analysed " +
-                DateUtils.getRelativeTimeSpanString(r.updatedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS),
+            "Confidence = how often the model was right when it made predictions like this one on recent data it had not seen.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -171,27 +175,17 @@ private fun HeroCard(r: AnalysisResult) {
 }
 
 @Composable
-private fun ChartCard(r: AnalysisResult) {
-    var intraday by rememberSaveable { mutableStateOf(r.chartIntraday.isNotEmpty()) }
-    val levels = r.risk?.let { listOf(it.stopLoss to Bear, it.target1 to Bull, it.entry to Accent) } ?: emptyList()
-    SectionCard {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Price", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            if (r.chartIntraday.isNotEmpty()) {
-                FilterChip(selected = intraday, onClick = { intraday = true }, label = { Text("Intraday") })
-            }
-            FilterChip(selected = !intraday, onClick = { intraday = false }, label = { Text("6 months") })
+private fun ChartCard(r: SignalResult) {
+    val levels = r.risk?.let { listOf(it.stopLoss to Bear, it.target to Bull, it.entry to Accent) } ?: emptyList()
+    SectionCard(title = "Last ${r.chart.size} minutes") {
+        Box(Modifier.fillMaxWidth().height(220.dp)) {
+            PriceChart(data = r.chart, levels = levels, overlay = r.chartVwap, modifier = Modifier.fillMaxSize())
         }
-        Spacer(Modifier.height(8.dp))
-        PriceChart(
-            data = if (intraday) r.chartIntraday else r.chartDaily,
-            levels = levels,
-            modifier = Modifier.fillMaxWidth().height(200.dp),
-        )
-        if (levels.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Legend("Entry", Accent); Legend("Stop", Bear); Legend("Target 1", Bull)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Legend("VWAP", Neutral)
+            if (levels.isNotEmpty()) {
+                Legend("Entry", Accent); Legend("Stop", Bear); Legend("Target", Bull)
             }
         }
     }
@@ -200,75 +194,95 @@ private fun ChartCard(r: AnalysisResult) {
 @Composable
 private fun Legend(label: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(10.dp).padding(1.dp)) {
-            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) { drawCircle(color) }
-        }
+        Canvas(Modifier.size(8.dp)) { drawCircle(color) }
         Spacer(Modifier.width(4.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
-private fun WhyCard(r: AnalysisResult) {
+private fun WhyCard(r: SignalResult) {
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val maxAbs = r.contributions.maxOfOrNull { abs(it.contribution) }?.takeIf { it > 0 } ?: 1.0
     SectionCard(title = "Why this decision?") {
-        if (r.bullishFactors.isEmpty() && r.bearishFactors.isEmpty()) {
-            Text("No strategy produced a strong vote either way.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (r.bullishFactors.isNotEmpty()) {
-            Text("Reasons to buy", color = Bull, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            r.bullishFactors.take(6).forEach { Factor(it, true) }
-        }
-        if (r.bearishFactors.isNotEmpty()) {
-            if (r.bullishFactors.isNotEmpty()) Spacer(Modifier.height(10.dp))
-            Text("Reasons to sell / be careful", color = Bear, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            r.bearishFactors.take(6).forEach { Factor(it, false) }
-        }
-    }
-}
-
-@Composable
-private fun Factor(text: String, bullish: Boolean) {
-    Row(Modifier.padding(vertical = 4.dp)) {
-        Icon(
-            if (bullish) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-            contentDescription = null,
-            tint = if (bullish) Bull else Bear,
-            modifier = Modifier.size(18.dp).padding(top = 2.dp),
+        Text(
+            "Each factor below pushed the prediction up (green, right) or down (red, left). Bar length = how strongly.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.width(8.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+        val shown = if (showAll) r.contributions else r.contributions.take(7)
+        shown.forEachIndexed { i, c ->
+            if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ContributionRow(c, maxAbs)
+        }
+        if (r.contributions.size > 7) {
+            Text(
+                if (showAll) "Show fewer" else "Show all ${r.contributions.size} factors",
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 8.dp).clickable { showAll = !showAll },
+            )
+        }
     }
 }
 
 @Composable
-private fun TradePlanCard(r: AnalysisResult, settings: Settings) {
+private fun ContributionRow(c: Contribution, maxAbs: Double) {
+    Column(Modifier.padding(vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(c.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text(c.value, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                when {
+                    c.contribution > 0.02 -> "▲ up"
+                    c.contribution < -0.02 -> "▼ down"
+                    else -> "neutral"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = when {
+                    c.contribution > 0.02 -> Bull
+                    c.contribution < -0.02 -> Bear
+                    else -> Neutral
+                },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        ScoreBar(c.contribution / maxAbs, height = 6.dp)
+        Spacer(Modifier.height(6.dp))
+        Text(c.explanation, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun TradePlanCard(r: SignalResult, settings: Settings) {
     val plan = r.risk ?: return
     val long = plan.direction > 0
     val sized = sizePosition(plan, settings, r.asset.type)
-    fun pctFromEntry(v: Double) = String.format(Locale.US, "%+.2f%%", (v / plan.entry - 1) * 100)
-    SectionCard(title = if (long) "Trade plan · long" else "Trade plan · sell / short") {
+    fun pct(v: Double) = String.format(Locale.US, "%+.2f%%", (v / plan.entry - 1) * 100)
+    SectionCard(title = if (long) "Trade plan · buy, exit within 5 min" else "Trade plan · sell / short, exit within 5 min") {
         if (!long) {
             Text(
-                "If you own it: consider selling or tightening your stop. If you trade short: plan below.",
+                "If you hold it: a short-term drop is expected. If you trade short: plan below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
         }
-        LabelValue("Entry (current price)", formatPrice(plan.entry))
-        LabelValue("Stop loss", "${formatPrice(plan.stopLoss)}  (${pctFromEntry(plan.stopLoss)})", Bear)
-        LabelValue("Target 1 · 1.5R", "${formatPrice(plan.target1)}  (${pctFromEntry(plan.target1)})", Bull)
-        LabelValue("Target 2 · 3R", "${formatPrice(plan.target2)}  (${pctFromEntry(plan.target2)})", Bull)
+        LabelValue("Entry (now)", formatPrice(plan.entry))
+        LabelValue("Stop loss", "${formatPrice(plan.stopLoss)}  (${pct(plan.stopLoss)})", Bear)
+        LabelValue("Target", "${formatPrice(plan.target)}  (${pct(plan.target)})", Bull)
+        LabelValue("Time stop", "exit after 5 minutes")
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
         LabelValue("Suggested size", fmtUnits(sized.units, r.asset.type))
         LabelValue("Position value", fmtMoney(sized.value))
-        LabelValue("Max loss if stopped", fmtMoney(sized.maxLoss), Bear)
+        LabelValue("Max loss at stop", fmtMoney(sized.maxLoss), Bear)
         Spacer(Modifier.height(6.dp))
         Text(
             "Sized to risk ${String.format(Locale.US, "%.2f", settings.riskPct)}% of a ${fmtMoney(settings.accountSize)} account. ${plan.basis} " +
-                "Tip: take partial profit at target 1 and move the stop to break-even.",
+                "Use limit orders — on a 5-minute trade, slippage and fees matter.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -276,85 +290,75 @@ private fun TradePlanCard(r: AnalysisResult, settings: Settings) {
 }
 
 @Composable
-private fun StrategyRow(s: StrategyResult) {
-    var expanded by rememberSaveable(s.id, s.timeframe) { mutableStateOf(true) }
-    SectionCard(Modifier.clickable { expanded = !expanded }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(s.name, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    s.timeframe.label + " · weight ${String.format(Locale.US, "%.1f", s.weight)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            val verdict = when {
-                s.score >= 0.5 -> "Strong buy"
-                s.score >= 0.1 -> "Buy"
-                s.score <= -0.5 -> "Strong sell"
-                s.score <= -0.1 -> "Sell"
-                else -> "Neutral"
-            }
-            Text(verdict, color = scoreColor(s.score), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+private fun InfoCard(title: String, subtitle: String?, rows: List<InfoRow>) {
+    SectionCard(title = title) {
+        if (subtitle != null) {
+            Text(subtitle, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(6.dp))
         }
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(row.name, style = MaterialTheme.typography.bodyMedium)
+                    if (row.hint.isNotBlank()) {
+                        Text(row.hint, style = MaterialTheme.typography.labelSmall,
+                            color = if (row.hint.startsWith("Earnings")) Neutral else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text(row.value, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelCard(m: ModelStats) {
+    SectionCard(title = "How reliable is the model?") {
+        ModelLine(m)
         Spacer(Modifier.height(8.dp))
-        ScoreBar(s.score)
-        if (expanded) {
-            Spacer(Modifier.height(8.dp))
-            Text(s.explanation, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun BacktestCard(list: List<BacktestStats>) {
-    SectionCard(title = "Historical check (backtest)") {
         Text(
-            "How often the technical strategy mix was right when it gave the same kind of signal in the past " +
-                "(no fees, no slippage, news not included).",
+            "Trained on ${String.format(Locale.US, "%,d", m.trainSamples)} recent 5-minute windows from ${m.symbols} symbols, " +
+                "then tested on the newest ${String.format(Locale.US, "%,d", m.testSamples)} windows it had never seen. Retrained every 20 minutes. " +
+                "Trained " + DateUtils.getRelativeTimeSpanString(m.trainedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS) + ".",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        list.forEach { bt ->
-            Spacer(Modifier.height(10.dp))
-            Text("${bt.label} · held ${bt.horizonLabel}", fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text("Hit rate by prediction strength (unseen data)", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+        m.buckets.filter { it.samples > 0 }.forEach { b ->
             LabelValue(
-                "Buy signals (${bt.longSignals})",
-                if (bt.longSignals == 0) "—" else "${pct(bt.longHitRate)} right · avg ${String.format(Locale.US, "%+.2f%%", bt.longAvgReturnPct)}",
-                hitColor(bt.longHitRate, bt.longSignals),
+                "${b.label} (${b.samples})",
+                String.format(Locale.US, "%.1f%% right · avg %+.3f%%", b.accuracy * 100, b.avgReturnPct),
+                when {
+                    b.samples < 100 -> Color.Unspecified
+                    b.accuracy >= 0.53 -> Bull
+                    b.accuracy < 0.5 -> Bear
+                    else -> Color.Unspecified
+                },
             )
-            LabelValue(
-                "Sell signals (${bt.shortSignals})",
-                if (bt.shortSignals == 0) "—" else "${pct(bt.shortHitRate)} right · avg ${String.format(Locale.US, "%+.2f%%", bt.shortAvgReturnPct)}",
-                hitColor(bt.shortHitRate, bt.shortSignals),
+        }
+        if (m.signalSamples > 0) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Simulated signals at your confidence threshold: ${m.signalSamples} trades, average ${String.format(Locale.US, "%+.3f%%", m.avgSignalReturnPct)} per trade after spread (before fees).",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (m.avgSignalReturnPct > 0) Bull else Bear,
             )
         }
     }
-}
-
-private fun pct(x: Double) = String.format(Locale.US, "%.0f%%", x * 100)
-
-private fun hitColor(hit: Double, n: Int): Color = when {
-    n == 0 -> Color.Unspecified
-    hit >= 0.55 -> Bull
-    hit < 0.45 -> Bear
-    else -> Color.Unspecified
 }
 
 @Composable
 private fun NewsCard(news: List<NewsItem>) {
     val uri = LocalUriHandler.current
     SectionCard(title = "Latest news") {
-        if (news.isEmpty()) {
-            Text("No recent headlines found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        if (news.isEmpty()) Text("No recent headlines found.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         news.forEachIndexed { idx, n ->
             if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 Modifier.fillMaxWidth()
                     .clickable(enabled = n.link.startsWith("http")) { runCatching { uri.openUri(n.link) } }
                     .padding(vertical = 10.dp),
-                verticalAlignment = Alignment.Top,
             ) {
                 val (label, color) = when {
                     n.sentiment > 0.15 -> "Positive" to Bull
@@ -363,7 +367,6 @@ private fun NewsCard(news: List<NewsItem>) {
                 }
                 Column(Modifier.weight(1f)) {
                     Text(n.title, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(2.dp))
                     Text(
                         n.source + " · " + DateUtils.getRelativeTimeSpanString(n.publishedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS),
                         style = MaterialTheme.typography.labelSmall,
@@ -379,7 +382,7 @@ private fun NewsCard(news: List<NewsItem>) {
                 Icon(Icons.Filled.Info, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    "Sentiment is scored on-device from headlines; tap to read the article.",
+                    "Headlines from the last 6 hours nudge the prediction; tap to read.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -14,6 +14,15 @@ import java.util.Locale
 object NewsRepository {
 
     private const val MAX_AGE_MS = 7L * 24 * 3600 * 1000
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<NewsItem>>>()
+
+    /** News with a per-symbol cache so the 1-minute scanner doesn't refetch feeds every cycle. */
+    fun cached(asset: Asset, maxAgeMs: Long, nowMs: Long = System.currentTimeMillis()): List<NewsItem> {
+        cache[asset.symbol]?.let { (t, list) -> if (nowMs - t < maxAgeMs) return list }
+        val list = runCatching { fetch(asset, nowMs) }.getOrElse { cache[asset.symbol]?.second ?: emptyList() }
+        cache[asset.symbol] = nowMs to list
+        return list
+    }
 
     fun fetch(asset: Asset, nowMs: Long = System.currentTimeMillis()): List<NewsItem> {
         val items = mutableListOf<NewsItem>()
@@ -24,7 +33,7 @@ object NewsRepository {
             }
         }
         val query = if (asset.type == AssetType.CRYPTO) {
-            "${asset.name.removeSuffix(" USD").trim()} crypto"
+            "${asset.name.removeSuffix(" USD").trim()} crypto ${asset.displaySymbol}"
         } else {
             "${asset.symbol} stock"
         }

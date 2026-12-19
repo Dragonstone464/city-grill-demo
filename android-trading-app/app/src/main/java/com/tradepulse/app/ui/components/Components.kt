@@ -192,6 +192,7 @@ fun PriceChart(
     data: List<Double>,
     modifier: Modifier = Modifier,
     levels: List<Pair<Double, Color>> = emptyList(),
+    overlay: List<Double> = emptyList(),
 ) {
     if (data.size < 2) {
         Box(modifier, contentAlignment = Alignment.Center) {
@@ -206,8 +207,9 @@ fun PriceChart(
         val lo = data.min(); val hi = data.max(); val pad = (hi - lo) * 0.6
         levels.filter { it.first in (lo - pad)..(hi + pad) }
     }
-    val min = min(data.min(), visibleLevels.minOfOrNull { it.first } ?: Double.MAX_VALUE)
-    val max = maxOf(data.max(), visibleLevels.maxOfOrNull { it.first } ?: -Double.MAX_VALUE)
+    val ov = if (overlay.size == data.size) overlay.filter { !it.isNaN() } else emptyList()
+    val min = minOf(data.min(), visibleLevels.minOfOrNull { it.first } ?: Double.MAX_VALUE, ov.minOrNull() ?: Double.MAX_VALUE)
+    val max = maxOf(data.max(), visibleLevels.maxOfOrNull { it.first } ?: -Double.MAX_VALUE, ov.maxOrNull() ?: -Double.MAX_VALUE)
     Column(modifier) {
         Text(formatPrice(max), style = MaterialTheme.typography.labelSmall, color = labelColor)
         Canvas(Modifier.fillMaxWidth().weight(1f).padding(vertical = 4.dp)) {
@@ -224,6 +226,11 @@ fun PriceChart(
             }
             drawPath(fill, Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.35f), Color.Transparent)))
             drawPath(line, lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (overlay.size == data.size) {
+                val ovPath = Path()
+                overlay.forEachIndexed { i, v -> if (i == 0) ovPath.moveTo(0f, y(v)) else ovPath.lineTo(i * stepX, y(v)) }
+                drawPath(ovPath, Neutral, style = Stroke(width = 1.5.dp.toPx()))
+            }
             visibleLevels.forEach { (v, c) ->
                 drawLine(
                     c, Offset(0f, y(v)), Offset(size.width, y(v)), strokeWidth = 1.5.dp.toPx(),

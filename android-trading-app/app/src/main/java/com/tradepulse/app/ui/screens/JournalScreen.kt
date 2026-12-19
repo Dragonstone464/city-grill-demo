@@ -41,25 +41,26 @@ import com.tradepulse.app.ui.components.ScreenScaffold
 import com.tradepulse.app.ui.components.SectionCard
 import com.tradepulse.app.ui.components.SignalPill
 import com.tradepulse.app.ui.components.changeColor
-import com.tradepulse.app.ui.components.fmtChange
 import com.tradepulse.app.ui.theme.Bear
 
 @Composable
 fun JournalScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
     val entries by vm.journal.collectAsStateWithLifecycle()
     val snap by vm.snapshot.collectAsStateWithLifecycle()
+    val now by vm.now.collectAsStateWithLifecycle()
     var showOpen by rememberSaveable { mutableStateOf(true) }
     var confirmClear by remember { mutableStateOf(false) }
     val prices = snap.results.associate { it.asset.symbol to it.price }
 
     val closed = entries.filter { !it.isOpen }
     val closedReturns = closed.mapNotNull { it.returnPct(null) }
-    val openReturns = entries.filter { it.isOpen }.mapNotNull { it.returnPct(prices[it.symbol]) }
     val winRate = if (closedReturns.isEmpty()) null else closedReturns.count { it > 0 } * 100.0 / closedReturns.size
+    val hi = closed.filter { it.confidence >= 60 }.mapNotNull { it.returnPct(null) }
+    val hiRate = if (hi.isEmpty()) null else hi.count { it > 0 } * 100.0 / hi.size
 
     ScreenScaffold(
         title = "Track record",
-        subtitle = "Paper-trading every signal the app gives",
+        subtitle = "Every signal checked 5 minutes later",
         actions = {
             if (entries.isNotEmpty()) {
                 IconButton(onClick = { confirmClear = true }) { Icon(Icons.Filled.Delete, contentDescription = "Clear journal") }
@@ -74,24 +75,25 @@ fun JournalScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
             item {
                 SectionCard(title = "Signal performance") {
                     Text(
-                        "Every Buy or Sell signal opens a virtual trade at that moment's price; it closes when the signal flips " +
-                            "or turns to Hold. Use this to judge whether the signals actually make money before risking real cash.",
+                        "Every live Buy or Sell signal opens a virtual trade at that minute's price and is closed automatically " +
+                            "exactly 5 minutes later. This is the real-world test of the model — check it before risking money. " +
+                            "Returns are before fees and spread.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(12.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Stat("Closed", closed.size.toString())
-                        Stat("Win rate", winRate?.let { String.format(java.util.Locale.US, "%.0f%%", it) } ?: "—")
-                        Stat("Avg closed", if (closedReturns.isEmpty()) "—" else fmtChange(closedReturns.average()))
-                        Stat("Avg open", if (openReturns.isEmpty()) "—" else fmtChange(openReturns.average()))
+                        Stat("Checked", closed.size.toString())
+                        Stat("Right", winRate?.let { String.format(java.util.Locale.US, "%.1f%%", it) } ?: "—")
+                        Stat("Avg / trade", if (closedReturns.isEmpty()) "—" else String.format(java.util.Locale.US, "%+.3f%%", closedReturns.average()))
+                        Stat("Right ≥60%", hiRate?.let { String.format(java.util.Locale.US, "%.1f%%", it) } ?: "—")
                     }
                 }
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = showOpen, onClick = { showOpen = true }, label = { Text("Open (${entries.count { it.isOpen }})") })
-                    FilterChip(selected = !showOpen, onClick = { showOpen = false }, label = { Text("Closed (${closed.size})") })
+                    FilterChip(selected = showOpen, onClick = { showOpen = true }, label = { Text("Running (${entries.count { it.isOpen }})") })
+                    FilterChip(selected = !showOpen, onClick = { showOpen = false }, label = { Text("Checked (${closed.size})") })
                 }
             }
             val shown = entries.filter { it.isOpen == showOpen }
@@ -99,14 +101,14 @@ fun JournalScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            if (showOpen) "No open signals yet. They appear after the next scan finds a Buy or Sell."
-                            else "No closed signals yet.",
+                            if (showOpen) "No running signals. A paper trade starts whenever a live Buy or Sell appears."
+                            else "Nothing checked yet.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-            items(shown, key = { it.id }) { e -> JournalRow(e, prices[e.symbol], onOpen) }
+            items(shown.take(300), key = { it.id }) { e -> JournalRow(e, prices[e.symbol], now, onOpen) }
         }
     }
 
@@ -114,7 +116,7 @@ fun JournalScreen(vm: MainViewModel, onOpen: (String) -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear track record?") },
-            text = { Text("All open and closed paper trades will be deleted.") },
+            text = { Text("All running and checked paper trades will be deleted.") },
             confirmButton = {
                 TextButton(onClick = { vm.clearJournal(); confirmClear = false }) { Text("Clear", color = Bear) }
             },
@@ -132,7 +134,7 @@ private fun Stat(label: String, value: String) {
 }
 
 @Composable
-private fun JournalRow(e: JournalEntry, currentPrice: Double?, onOpen: (String) -> Unit) {
+private fun JournalRow(e: JournalEntry, currentPrice: Double?, now: Long, onOpen: (String) -> Unit) {
     val ret = e.returnPct(currentPrice)
     SectionCard(Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -146,19 +148,19 @@ private fun JournalRow(e: JournalEntry, currentPrice: Double?, onOpen: (String) 
                 }
                 Text(
                     "${formatPrice(e.entryPrice)} → ${formatPrice(e.exitPrice ?: currentPrice ?: Double.NaN)}" +
-                        (if (e.isOpen) " (now)" else ""),
+                        (if (e.isOpen) "  ·  result in ${countdown(e.resolveAt - now)}" else "") +
+                        "  ·  expected ${String.format(java.util.Locale.US, "%+.2f%%", e.expectedMovePct)}",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Text(
                     "Opened " + DateUtils.getRelativeTimeSpanString(e.entryTime, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS) +
-                        " · ${e.confidence}% confidence" +
-                        (e.exitTime?.let { " · closed " + DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS) } ?: ""),
+                        " · ${e.confidence}% confidence",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(
-                ret?.let { fmtChange(it) } ?: "—",
+                ret?.let { String.format(java.util.Locale.US, "%+.2f%%", it) } ?: "—",
                 color = ret?.let { changeColor(it) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleMedium,
