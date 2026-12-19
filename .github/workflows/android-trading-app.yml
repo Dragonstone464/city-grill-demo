@@ -1,0 +1,30 @@
+name: TradePulse Android build
+
+on:
+  push:
+    paths:
+      - "android-trading-app/**"
+      - ".github/workflows/android-trading-app.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-trading-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests and APKs
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TradePulse-apk
+          path: |
+            android-trading-app/app/build/outputs/apk/release/app-release.apk
+            android-trading-app/app/build/outputs/apk/debug/app-debug.apk
